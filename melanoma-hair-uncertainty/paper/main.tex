@@ -1,0 +1,186 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{textcomp}
+\graphicspath{{figures/}}
+
+% ---- helpers: figures/tables are produced by the code; until then a visible placeholder is shown ----
+\newcommand{\todo}[1]{\textbf{\textcolor{red}{[TODO: #1]}}}
+\newcommand{\figfile}[3]{% file, width, fallback text
+  \IfFileExists{figures/#1}{\includegraphics[width=#2]{figures/#1}}{\fbox{\parbox{0.9\columnwidth}{\centering\small #3}}}}
+\newcommand{\autotable}[1]{\IfFileExists{tables/#1.tex}{\input{tables/#1.tex}}{\IfFileExists{../results/tables/#1.tex}{\input{../results/tables/#1.tex}}{\fbox{\small run \texttt{python -m src.evaluate} to generate this table}}}}
+
+\begin{document}
+\title{Out-of-Distribution Hair Removal and Uncertainty Estimation\\ for Melanoma Classification in Dermoscopy}
+\author{\IEEEauthorblockN{Talya Farhan}\IEEEauthorblockA{\textit{Department, University}\\City, Country\\email}
+\and\IEEEauthorblockN{Maryam Nafees}\IEEEauthorblockA{\textit{Department, University}\\City, Country\\email}}
+\maketitle
+
+\begin{abstract}
+Hair occluding the lesion is one of the most common artifacts in dermoscopy, yet it is rarely treated as a distribution shift whose effect on a classifier's \emph{confidence} is measured. We study melanoma-versus-rest classification on ISIC~2019 with a ResNet-50 whose classification head uses Monte Carlo (MC) Dropout, and we combine it with DullRazor morphological hair removal in a single pipeline. A synthetic hair generator with known ground-truth masks produces low, medium and high density out-of-distribution (OOD) test sets. We report a four-way ablation (baseline, +DullRazor, +MC Dropout, both) with paired significance tests, calibration (ECE), uncertainty-based error and OOD detection, selective prediction, and Grad-CAM visualisations. Under dense synthetic hair the baseline loses 0.07 AUC and half of its sensitivity; DullRazor recovers 0.016 AUC ($p=0.03$) but costs 0.023 AUC on clean images and worsens calibration, while head-only MC Dropout leaves accuracy unchanged yet yields useful error flags.
+\end{abstract}
+\begin{IEEEkeywords}
+melanoma, dermoscopy, hair removal, DullRazor, Monte Carlo Dropout, uncertainty estimation, out-of-distribution
+\end{IEEEkeywords}
+
+\section{Introduction}
+Melanoma is the deadliest common skin cancer, and dermoscopy-based deep learning systems now reach dermatologist-level accuracy on curated benchmarks \cite{esteva2017dermatologist,tschandl2020human,liu2020deep}. Deployment is harder than benchmarking: image artifacts, dataset bias and domain shift degrade performance and can silently mislead a model \cite{valle2020data,daneshjou2021lack,daneshjou2022disparities,rotemberg2021patient}. Hair is the most frequent artifact; recent work annotates it explicitly across ISIC~2019 and other repositories \cite{gomezmartinez2026dermartifactdb} and even simulates it with masks for training and evaluation \cite{sizikova2026oasis}.
+
+Two research lines address this separately. \emph{Hair removal} -- from classical DullRazor \cite{lee1997dullrazor} to U-Net and diffusion models \cite{hammouda2026hair,benjdira2024dmahr,jutte2024synthetic} -- improves image quality, though its benefit for classification is mixed \cite{quishpeusca2024hair,pewton2022dark}. \emph{Uncertainty estimation} -- MC Dropout \cite{gal2016dropout}, ensembles \cite{lakshminarayanan2017ensembles}, evidential and conformal methods \cite{fayyad2024conformal,bhattacharyya2025conformal} -- tells a clinician when not to trust a prediction \cite{kompa2021second,abdar2021review}. What is missing is a controlled study of how the two interact: \emph{does hair, treated as OOD input, raise predictive uncertainty, and does removing it restore both accuracy and calibrated confidence?}
+
+\textbf{Research gap and contributions.} (i)~We build a reproducible OOD benchmark by overlaying parametric synthetic hair of three densities on the clean ISIC~2019 test split, with known masks. (ii)~We evaluate a $2\times2$ ablation of DullRazor and MC Dropout with paired significance tests, not only accuracy but calibration, error detection and selective prediction. (iii)~We relate the detected hair coverage to epistemic uncertainty and provide Grad-CAM evidence of what the model attends to with and without hair. (iv)~Code, splits and weights are released.
+
+\section{Related Work}
+\textbf{Dermoscopy classification and datasets.} ISIC challenges and HAM10000 made large dermoscopy corpora available \cite{codella2018isic,tschandl2018ham10000}; ISIC~2019 aggregates HAM10000 with further sources for eight diagnostic classes, and ensembles are routinely evaluated on it \cite{sravani2026explainable,hussein2026ensemble}. Surveys cover segmentation and classification pipelines \cite{babu2026comprehensive}, and semi-supervised, hair-aware melanoma models such as DS-MelNet report about 86\% accuracy \cite{shinde2026dsmelnet}.
+
+\textbf{Hair removal.} DullRazor detects hair with generalised grey-level morphological closing and replaces it by interpolation \cite{lee1997dullrazor}; inpainting alternatives such as Telea's method are common \cite{telea2004inpainting}. Learning-based removal trained on a synthetic hair benchmark reached SSIM 0.9676 versus 0.9472 for DullRazor \cite{jutte2024synthetic}; a U-Net framework raised PSNR from 21.5 to 34.1~dB on HAM10000 and classification accuracy from 84.2\% to about 90--91.5\% \cite{hammouda2026hair}; a self-supervised diffusion model generates hairless images \cite{benjdira2024dmahr}. On classification, preprocessing with wavelet filtering followed by hair removal gave the best melanoma accuracy (91.30\%) for AlexNet \cite{quishpeusca2024hair}, whereas removing other dermoscopic artifacts is not always beneficial \cite{pewton2022dark}.
+
+\textbf{Uncertainty in skin-lesion models.} MC Dropout \cite{gal2016dropout} and its decomposition into aleatoric and epistemic parts \cite{kendall2017uncertainties} are widely used \cite{abdar2021review,gawlikowski2023survey}; Bayesian three-way decisions have been applied to skin cancer \cite{abdar2021skin}. Lightweight CNNs with uncertainty-based referral raised macro AUROC from 0.9404 to 0.9568 when the 30\% most uncertain cases were deferred \cite{randhawa2026lightweight}. Under cross-device shift macro-F1 can fall from 74.27\% to 54.92\% even for audited models \cite{shakir2026reliability}, motivating calibration analysis \cite{guo2017calibration,minderer2021revisiting}.
+
+\textbf{Gap.} Table~\ref{tab:lit} summarises these studies. None evaluates DullRazor and MC Dropout \emph{jointly} under controlled, graded hair contamination with significance testing and uncertainty-quality metrics; this paper does.
+
+\begin{table*}[t]
+\caption{Literature comparison of the closest related studies (figures as reported by the authors; datasets differ and are not directly comparable).}\label{tab:lit}
+\centering\footnotesize
+\begin{tabular}{p{2.6cm}p{4.2cm}p{3.2cm}p{3.6cm}p{3.3cm}}
+\toprule
+Study & Method & Data & Key reported result & Gap \\ \midrule
+Hammouda'26 \cite{hammouda2026hair} & U-Net hair \& artifact removal & HAM10000, ISIC 2018 & PSNR 21.5$\rightarrow$34.1 dB; acc. 84.2$\rightarrow\sim$91\% & No uncertainty analysis \\
+J{\"u}tte'24 \cite{jutte2024synthetic} & CNN removal, synthetic hair benchmark (1,064 pairs) & Synthetic pairs & SSIM 0.9676 vs 0.9472 (DullRazor) & Not tied to classification \\
+Quishpe-Usca'24 \cite{quishpeusca2024hair} & Hair removal + filtering, AlexNet & Dermoscopy & 91.30\% accuracy (best setup) & Old backbone; no confidence \\
+Benjdira'24 \cite{benjdira2024dmahr} & Conditional diffusion hairless imaging & Dermoscopy & Improved lesion analysis & Costly; no OOD study \\
+Sizikova'26 \cite{sizikova2026oasis} & Synthetic artifact simulator with masks & 48,642 pairs & Helps ISIC18 segmentation & Artifacts, not uncertainty \\
+G{\'o}mez-Mart{\'i}nez'26 \cite{gomezmartinez2026dermartifactdb} & Multi-label artifact annotation & ISIC 2019 and others (20,211 imgs) & Agreement 94.3\%, $\kappa$=0.88 & Dataset only \\
+Fayyad'24 \cite{fayyad2024conformal} & Conformal vs MC Dropout vs evidential & Skin lesions & Conformal best calibrated sets & No hair/OOD artifact link \\
+Randhawa'26 \cite{randhawa2026lightweight} & Light CNN + uncertainty referral & 7-class lesions & AUROC 0.9404$\rightarrow$0.9568 at 30\% referral & No preprocessing study \\
+Shakir'26 \cite{shakir2026reliability} & Reliability-audited XAI under device shift & Multi-device & Macro-F1 74.27$\rightarrow$54.92\% & Shift not artifact-specific \\
+Shinde'26 \cite{shinde2026dsmelnet} & Dual-stream semi-supervised + hair removal & ISIC & $\sim$86\% accuracy & Weak ablation \\
+Sravani'26 \cite{sravani2026explainable} & Ensemble + multi-method XAI & HAM10000, ISIC 2019 & ISIC 2019 acc. 91.47\%, AUC 0.9818 & No hair/uncertainty control \\
+Hussein'26 \cite{hussein2026ensemble} & CNN/CNN-LSTM stacking ensemble & ISIC 2019 & acc. 0.9733, AUC 0.9968 & No artifact robustness \\
+\textbf{Ours} & DullRazor + MC Dropout, graded synthetic hair OOD & ISIC 2019 (MEL vs rest) & see Table~\ref{tab:abl} & -- \\ \bottomrule
+\end{tabular}
+\end{table*}
+
+\section{Dataset and Preprocessing}
+\subsection{ISIC 2019 and data split}
+We use the ISIC~2019 training set (25,331 dermoscopic images, eight diagnoses: MEL, NV, BCC, AK, BKL, DF, VASC, SCC) \cite{codella2018isic,tschandl2018ham10000}. The task is binary: melanoma (4,522 images, 17.9\%) versus all other classes. The data are split 80/10/10 into train/validation/test (20,341 / 2,485 / 2,505 images). The split is stratified on the eight diagnoses and grouped by lesion identifier (from the ISIC~2019 metadata) so that images of the same lesion never appear in different subsets; melanoma prevalence is 18.1\%, 15.1\% and 18.6\% in the training, validation and test sets. 
+
+\subsection{Preprocessing}
+Each image is centre-cropped to a square, resized to $256{\times}256$ and, for the DullRazor variant, cleaned as follows. Let $L_\theta$ be a line structuring element of length 13 at orientation $\theta\in\{0^\circ,45^\circ,90^\circ,135^\circ\}$ and $\bullet$ grey-level closing. The black-hat response is
+\begin{equation}
+B(\mathbf{x}) = \max_{\theta}\big[(I\bullet L_\theta)(\mathbf{x}) - I(\mathbf{x})\big],
+\label{eq:blackhat}
+\end{equation}
+and the hair mask is
+\begin{equation}
+M(\mathbf{x}) = \mathbb{1}\big[(G_\sigma * B)(\mathbf{x}) > \tau\big],\quad \tau=10,
+\label{eq:mask}
+\end{equation}
+dilated twice. Masked pixels are replaced using Telea inpainting \cite{telea2004inpainting} (the original DullRazor uses bilinear interpolation \cite{lee1997dullrazor}) followed by median smoothing. The \emph{hair coverage} of an image is
+\begin{equation}
+\rho = \frac{1}{|\Omega|}\sum_{\mathbf{x}\in\Omega} M(\mathbf{x}),
+\label{eq:rho}
+\end{equation}
+measured before removal. Together, \eqref{eq:blackhat}, \eqref{eq:mask} and \eqref{eq:rho} define the detector and the hair statistic used throughout. Fig.~\ref{fig:grid} shows five preprocessed samples with their ground-truth labels. The detected mask is not specific to hair: in the pigmented lesions it also covers dark lesion texture (pigment network, globules), and the inpainting then replaces that texture with flat polygonal patches, even in the two nevi that show almost no hair. DullRazor with these settings is therefore not a hair-only operation, which matters for the results below.
+
+\subsection{Augmentation}
+Training uses random $224{\times}224$ crops, horizontal/vertical flips, rotation up to $\pm180^\circ$, elastic deformation ($p{=}0.2$) and brightness/contrast/saturation jitter. Evaluation uses the centre crop.
+
+\begin{figure}[t]\centering
+\figfile{fig_data_grid.png}{\columnwidth}{Data summary grid (generated by \texttt{python -m src.figures grid})}
+\caption{Data summary grid: five ISIC~2019 samples (ground-truth label above each) with the original image, detected hair mask and DullRazor output.}\label{fig:grid}
+\end{figure}
+
+\section{Methodology}
+\subsection{Synthetic hair as an OOD stress test}
+To obtain graded, labelled OOD data, $n$ hairs are drawn on each test image as quadratic B\'ezier strokes of random length, curvature and thickness (1--3\,px) in dark brown/black, with $n\sim\mathcal{U}\{5,10\}$, $\mathcal{U}\{15,30\}$ and $\mathcal{U}\{40,70\}$ for low, medium and high severity. With hair opacity $\alpha(\mathbf{x})$ and colour $\mathbf{c}(\mathbf{x})$ the composite is
+\begin{equation}
+I'(\mathbf{x}) = \big(1-\alpha(\mathbf{x})\big) I(\mathbf{x}) + \alpha(\mathbf{x})\,\mathbf{c}(\mathbf{x}).
+\label{eq:hair}
+\end{equation}
+Because $\alpha$ in~\eqref{eq:hair} is known, mask Dice/IoU and PSNR/SSIM of DullRazor against the hair-free original can be computed exactly. The training set is never contaminated, so high-density hair is genuinely OOD. Fig.~\ref{fig:hair} illustrates the severities.
+
+\begin{figure}[t]\centering
+\figfile{fig_synthetic_hair.png}{\columnwidth}{Synthetic hair severities (generated by \texttt{python -m src.figures hair})}
+\caption{A clean image and the same image with low, medium and high synthetic hair (top), with the corresponding DullRazor output (bottom). Hair is removed, but lesion texture is replaced by smooth patches and a grey blob appears at the lesion centre in every column.}\label{fig:hair}
+\end{figure}
+
+\subsection{Network and proposed pipeline}
+Fig.~\ref{fig:pipe} gives the pipeline. A ResNet-50 \cite{he2016resnet} (ImageNet initialisation) produces a 2048-d feature, followed by $\text{Dropout}(0.3)\!-\!\text{FC}(512)\!-\!\text{ReLU}\!-\!\text{Dropout}(0.3)\!-\!\text{FC}(1)$. We minimise the class-weighted binary cross-entropy
+\begin{equation}
+\mathcal{L} = -\frac{1}{N}\sum_{i=1}^{N}\Big[w_{+}\,y_i\log p_i + (1-y_i)\log(1-p_i)\Big],\; w_{+}=\frac{N_{-}}{N_{+}},
+\label{eq:wbce}
+\end{equation}
+The objective in~\eqref{eq:wbce} is optimised with AdamW (lr $10^{-4}$, weight decay $10^{-4}$), cosine decay, batch size 64, 15 epochs and early stopping on validation AUC. Two models are trained: one on raw inputs and one on DullRazor inputs.
+
+\begin{figure*}[t]\centering
+\figfile{fig_pipeline.png}{0.92\textwidth}{Pipeline block diagram}
+\caption{Proposed pipeline. Raw or DullRazor-cleaned images feed a ResNet-50 backbone; a Monte Carlo Dropout head yields the mean probability, entropy and mutual information used for referral, calibration analysis and Grad-CAM.}\label{fig:pipe}
+\end{figure*}
+
+\subsection{Monte Carlo Dropout uncertainty}
+With dropout kept active at test time, $T{=}20$ stochastic passes $p_t=\sigma(f(\mathbf{x};\omega_t))$ over the cached backbone feature give the prediction
+\begin{equation}
+\bar p(\mathbf{x}) = \frac{1}{T}\sum_{t=1}^{T} p_t(\mathbf{x}),
+\label{eq:mean}
+\end{equation}
+the predictive entropy $\mathcal{H}[\bar p]$ with $\mathcal{H}[p]=-p\log p-(1-p)\log(1-p)$, and the epistemic mutual information
+\begin{equation}
+\mathrm{MI}(\mathbf{x}) = \mathcal{H}[\bar p(\mathbf{x})] - \frac{1}{T}\sum_{t=1}^{T}\mathcal{H}[p_t(\mathbf{x})].
+\label{eq:mi}
+\end{equation}
+Dropout is applied only in the head, a cheap approximation to full-network MC Dropout \cite{gal2016dropout}. The mean~\eqref{eq:mean} gives the decision and the mutual information~\eqref{eq:mi} the epistemic uncertainty. A case is referred to a clinician when its entropy lies in the top $20\%$ of the test set; the metric is the F1 of the retained $80\%$.
+
+\subsection{Calibration and explainability}
+Calibration is measured by the expected calibration error with $B{=}15$ equal-width bins \cite{guo2017calibration},
+\begin{equation}
+\mathrm{ECE}=\sum_{b=1}^{B}\frac{|S_b|}{N}\,\big|\,\mathrm{acc}(S_b)-\mathrm{conf}(S_b)\,\big|.
+\label{eq:ece}
+\end{equation}
+A smaller ECE~\eqref{eq:ece} indicates better calibration. Grad-CAM \cite{selvaraju2017gradcam} on the last ResNet stage with feature maps $A^k$ gives
+\begin{equation}
+L_{\mathrm{CAM}}=\mathrm{ReLU}\Big(\sum_k \alpha_k A^k\Big),\quad \alpha_k=\frac{1}{Z}\sum_{i,j}\frac{\partial y}{\partial A^k_{ij}},
+\label{eq:gradcam}
+\end{equation}
+where $y$ is the melanoma logit; the maps $L_{\mathrm{CAM}}$ of~\eqref{eq:gradcam} are overlaid in Fig.~\ref{fig:cam}.
+
+\section{Experiments}
+\textbf{Ablation grid.} A: raw + deterministic head (baseline); B: DullRazor + deterministic; C: raw + MC Dropout; D: DullRazor + MC Dropout (full pipeline). Decision thresholds are fixed by Youden's J on the \emph{clean} validation set for each configuration and reused unchanged on the OOD test set, as a deployed system would. \textbf{Metrics:} AUC, F1 (equal to the Dice score for binary labels), sensitivity, specificity, ECE, NLL, error-detection AUROC of MI, and OOD-detection AUROC. \textbf{Statistics:} two-sided paired bootstrap (2,000 resamples) for $\Delta$AUC and exact McNemar tests on per-image correctness; All results are from a single training run (seed 42) per input type; the paired tests therefore capture sampling variability of the test set but not training-seed variability, which we list as a limitation.
+
+\section{Results}
+Quantitative results are listed in Table~\ref{tab:abl} and paired comparisons against the baseline in Table~\ref{tab:pval}.
+\begin{table}[t]\centering\caption{Ablation on the clean and synthetic-hair (OOD) test sets.}\label{tab:abl}
+\scriptsize\setlength{\tabcolsep}{3pt}\autotable{table_ablation}\end{table}
+\begin{table}[t]\centering\caption{Paired significance tests (A is the baseline).}\label{tab:pval}
+\scriptsize\setlength{\tabcolsep}{3pt}\autotable{table_pvalues}\end{table}
+
+Fig.~\ref{fig:uq} shows reliability diagrams, the distribution of mutual information on clean versus hairy images, and the risk--coverage curves; Fig.~\ref{fig:cam} shows Grad-CAM maps with and without hair.
+Synthetic hair degrades the baseline: AUC falls from 0.886 on clean images to 0.815 on the high-density OOD set, and sensitivity at the validation-derived threshold drops from 0.79 to 0.40 (Table~\ref{tab:abl}). DullRazor (B) lowers clean AUC by 0.023 ($p=0.001$) but raises hair-high AUC by 0.016 (95\% CI 0.002--0.032, $p=0.030$) and restores sensitivity to 0.80, at the cost of specificity (0.70) and calibration (ECE 0.30 versus 0.09 for A) (Table~\ref{tab:pval}). MC Dropout (C, D) leaves AUC unchanged ($|\Delta\mathrm{AUC}|<0.001$, $p>0.49$). Its uncertainty is informative about errors (error-detection AUROC of mutual information 0.71 clean and 0.74 under hair for C), and referring the 20\% most uncertain cases raises F1 from 0.59 to 0.68 on clean data, but only from 0.50 to 0.53 under hair. Mutual information is a weak detector of hair itself (OOD AUROC 0.51 for C, 0.55 for D), although it correlates moderately with hair coverage for the raw model (Spearman $\rho=0.28$).
+
+Fig.~\ref{fig:hair} shows what the removal step does. DullRazor erases the hairs at all three severities, but it also flattens the lesion: pigment network and globules are replaced by smooth polygonal patches, and a grey blob appears at the lesion centre in every column, including the clean image. This is consistent with the hair-quality measurements, where at high density removal raises PSNR from 14.8 to 27.6\,dB and SSIM from 0.50 to 0.77 (mask Dice 0.60), whereas at low density SSIM falls from 0.90 to 0.85 and mask Dice is only 0.25. We did not run an experiment that isolates this smoothing, so we offer it as a plausible explanation for the 0.023 AUC loss on clean images, not as a proven cause.
+
+In Fig.~\ref{fig:uq} the reliability curves of A and D on clean data, and of D on hair, lie below the diagonal over most of the range, i.e.\ melanoma is over-predicted; the curve of A on hair lies above the diagonal at low predicted probabilities and closer to it elsewhere. The mutual-information histograms of clean and hairy images (model D) overlap almost completely, the visual counterpart of the OOD AUROC of 0.55. In the selective-prediction panel, A on hair retains the highest accuracy at coverages above roughly 0.25, but this mostly reflects that it predicts the majority non-melanoma class (accuracy 0.85 with sensitivity 0.40, against 0.81 for an all-negative classifier); D on hair starts lowest and gains most from referral.
+
+The Grad-CAM maps in Fig.~\ref{fig:cam} (four randomly chosen test images) are only partly clinically plausible. On clean images (top row) the maps often peak at the lesion margin or on surrounding skin rather than the lesion core. With dense hair and no removal (middle row) the activation largely disappears or shrinks to one or two small spots, and the two melanomas receive $p=0.12$ and $p=0.03$, i.e.\ they are missed. The maps do not concentrate on the hair strands, so we find no evidence that hair acts as a shortcut feature; it rather suppresses evidence from the lesion. After DullRazor (bottom row) the maps are larger and sit on the lesion or the inpainted patches, and the probability rises for all four images relative to the hairy input, including the two benign lesions ($p=0.66$ and $0.51$), in line with the drift toward false alarms reported in Table~\ref{tab:abl}. Four images are an illustration, not a statistical result.
+
+\begin{figure}[t]\centering
+\figfile{fig_uncertainty.png}{\columnwidth}{Uncertainty figure (python -m src.figures uq)}
+\caption{Reliability diagram (left), epistemic uncertainty on clean versus hairy test images (centre) and selective prediction (right).}\label{fig:uq}
+\end{figure}
+\begin{figure}[t]\centering
+\figfile{fig_gradcam.png}{\columnwidth}{Grad-CAM figure (python -m src.figures gradcam)}
+\caption{Grad-CAM overlays for clean images, hairy images without removal and hairy images after DullRazor. Titles show the label, predicted melanoma probability and MI.}\label{fig:cam}
+\end{figure}
+
+\section{Discussion and Limitations}
+The results do not support the combined pipeline as uniformly superior. Hair acts as a harmful distribution shift, but the hair-removal step trades one failure mode for another: the raw model drifts toward missed melanomas (mean predicted probability 0.16 against a prevalence of 0.19), whereas the DullRazor model drifts toward false alarms (mean probability 0.49). The lower ECE of the baseline under hair is therefore not better calibration; it reflects probabilities that coincidentally fall toward the base rate while sensitivity halves. MC Dropout confined to the head produces very little predictive variance (mean mutual information about 0.002), which explains its negligible effect on accuracy and its weak OOD detection. The weighted loss also inflates probabilities on clean data (mean 0.35 versus a prevalence of 0.19), which accounts for the clean ECE of 0.16--0.20. Known limitations of this design: (i)~dropout is confined to the head, so the estimate under-represents backbone uncertainty compared with ensembles \cite{lakshminarayanan2017ensembles}; (ii)~synthetic hair is cleaner than real hair, and DullRazor's black-hat detector also removes dark lesion structures such as globules and pigment network (visible in Figs.~\ref{fig:grid} and~\ref{fig:hair}), a risk highlighted for artifact removal in general \cite{pewton2022dark}; (iii)~binary MEL-vs-rest ignores class structure; (iv)~the hair-coverage measure $\rho$ comes from the same black-hat detector, which also fires on lesion texture (Fig.~\ref{fig:grid}), so $\rho$ and its correlation with uncertainty are only a proxy for true hair coverage; (v)~images are centre-cropped to a square and resized to $256{\times}256$; (vi)~all results come from a single training seed, so seed variability is not measured.
+
+\section{Conclusion}
+Hair is a measurable OOD hazard for melanoma classifiers. DullRazor gives a modest, significant gain in ranking quality under dense hair at a clear cost in clean performance and calibration, and head-only MC Dropout provides error flags but little hair awareness. Future work includes learned hair removal \cite{jutte2024synthetic,benjdira2024dmahr}, conformal prediction sets \cite{fayyad2024conformal,bhattacharyya2025conformal}, deep ensembles, and external validation on ISIC~2020 \cite{rotemberg2021patient}. Code, splits and weights: \texttt{github.com/YOUR-USERNAME/melanoma-hair-uncertainty}.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+\end{document}

@@ -1,0 +1,14 @@
+{
+  "seed42_C_ood_auroc_mi": 0.5131326170015259,
+  "seed42_C_ood_auroc_entropy": 0.39984167393755404,
+  "seed42_C_spearman_hairfrac_vs_MI": [
+    0.28350092757220907,
+    1.6156308459252115e-47
+  ],
+  "seed42_D_ood_auroc_mi": 0.5531973976199298,
+  "seed42_D_ood_auroc_entropy": 0.5601624694722331,
+  "seed42_D_spearman_hairfrac_vs_MI": [
+    0.07177998020825031,
+    0.0003238543686905004
+  ]
+}
